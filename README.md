@@ -1,4 +1,5 @@
-## 初始安装
+## 初始安装 
+```r
 # install.packages("devtools")
 devtools::install_github("xiaoqqjun/scproportion")
 ```
@@ -7,7 +8,7 @@ devtools::install_github("xiaoqqjun/scproportion")
 ```r
 library(scproportion)
 library(Seurat)
-
+```
 # plot_cluster_proportion 升级版 (v2.0)
 
 ## 核心改进 🚀
