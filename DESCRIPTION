@@ -1,7 +1,7 @@
 Package: scproportion
 Type: Package
 Title: Visualize and Analyze Cell Type Proportions in Single-Cell Data
-Version: 0.1.0
+Version: 0.2.0
 Authors@R: 
     person("xiaoqqjun", 
            email = "xiaoqqjun@sina.com", 

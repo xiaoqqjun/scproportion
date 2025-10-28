@@ -1,12 +1,21 @@
-#' Plot Cell Type Proportions Across Groups with Outlier Detection
+#' Plot Cell Type Proportions Across Groups with Outlier Detection (Enhanced Version)
 #'
 #' This function visualizes cell type proportions across different groups in
-#' single-cell data, with options for outlier detection and labeling.
+#' single-cell data, with flexible cell identity handling and outlier detection.
 #'
 #' @param seurat_obj A Seurat object containing single-cell data
-#' @param group_by Character string specifying the grouping variable (column name in metadata). Default: "groups"
-#' @param replicate_by Character string specifying the replicate/sample variable (column name in metadata). Default: "orig.ident"
-#' @param clusters Vector of cluster identities to include. If NULL (default), all clusters are included
+#' @param group_by Character string specifying the grouping variable (column name in metadata). 
+#'   If NULL, will attempt to auto-detect from common names: "groups", "group", "condition", "treatment", "sample_type"
+#' @param cell_identity Character string specifying which cell identity to use. Options:
+#'   \itemize{
+#'     \item "auto" (default): Automatically detect from active.ident
+#'     \item "active.ident": Use Idents(seurat_obj)
+#'     \item "seurat_clusters": Use seurat_clusters from metadata
+#'     \item Any column name in metadata to use as cell identity
+#'   }
+#' @param replicate_by Character string specifying the replicate/sample variable (column name in metadata). 
+#'   If NULL, will attempt to auto-detect from: "orig.ident", "sample", "sample_id", "replicate"
+#' @param clusters Vector of cluster/cell type identities to include. If NULL (default), all are included
 #' @param colors Vector of colors for groups. If NULL (default), colors are automatically generated
 #' @param show_error_bar Logical indicating whether to show error bars. Default: TRUE
 #' @param show_points Logical indicating whether to show individual sample points. Default: TRUE
@@ -22,10 +31,20 @@
 #' @param outlier_size Numeric value for the size of outlier points. Default: 3
 #' @param label_size Numeric value for the size of labels. Default: 3
 #' @param return_outliers Logical indicating whether to return outlier information. Default: FALSE
+#' @param facet_label_prefix Character string to add before facet labels (e.g., "Cluster", "Cell Type"). 
+#'   If NULL, automatically determined based on cell_identity type. Set to "" to remove prefix.
 #'
 #' @return A ggplot object, or a list containing the plot and outlier information if return_outliers = TRUE
 #'
 #' @details
+#' This enhanced version provides flexible cell identity handling:
+#' \itemize{
+#'   \item Automatically detects active cell identities (Idents)
+#'   \item Supports custom cell identity columns from metadata
+#'   \item Auto-detects common grouping and replicate column names
+#'   \item Better handling of cell type names vs cluster numbers
+#' }
+#'
 #' Three outlier detection methods are available:
 #' \itemize{
 #'   \item \strong{IQR method}: Identifies outliers beyond Q1 - threshold*IQR or Q3 + threshold*IQR
@@ -35,13 +54,23 @@
 #'
 #' @examples
 #' \dontrun{
-#' # Basic usage
+#' # Basic usage - auto-detect everything
 #' p <- plot_cluster_proportion(seurat_obj)
 #'
-#' # Custom grouping
+#' # Use active identities (cell types after annotation)
+#' p <- plot_cluster_proportion(seurat_obj, cell_identity = "active.ident")
+#'
+#' # Use seurat_clusters
+#' p <- plot_cluster_proportion(seurat_obj, cell_identity = "seurat_clusters")
+#'
+#' # Use custom cell identity column
+#' p <- plot_cluster_proportion(seurat_obj, cell_identity = "cell_type_detailed")
+#'
+#' # Custom grouping with specific cell types
 #' p <- plot_cluster_proportion(seurat_obj,
 #'                              group_by = "timepoint",
-#'                              replicate_by = "sample_id")
+#'                              cell_identity = "active.ident",
+#'                              clusters = c("Microglia", "Astrocytes", "Neurons"))
 #'
 #' # With outlier detection
 #' result <- plot_cluster_proportion(seurat_obj,
@@ -59,8 +88,9 @@
 #' @importFrom stats IQR median quantile sd
 #' @export
 plot_cluster_proportion <- function(seurat_obj,
-                                    group_by = "groups",
-                                    replicate_by = "orig.ident",
+                                    group_by = NULL,
+                                    cell_identity = "auto",
+                                    replicate_by = NULL,
                                     clusters = NULL,
                                     colors = NULL,
                                     show_error_bar = TRUE,
@@ -76,7 +106,8 @@ plot_cluster_proportion <- function(seurat_obj,
                                     outlier_color = "red",
                                     outlier_size = 3,
                                     label_size = 3,
-                                    return_outliers = FALSE) {
+                                    return_outliers = FALSE,
+                                    facet_label_prefix = NULL) {
 
   # Check required packages
   if (!requireNamespace("ggplot2", quietly = TRUE)) {
@@ -101,19 +132,98 @@ plot_cluster_proportion <- function(seurat_obj,
     use_ggrepel <- FALSE
   }
 
-  # Parameter validation
+  # Get metadata
   meta_data <- seurat_obj@meta.data
 
+  # Auto-detect group_by if not specified
+  if (is.null(group_by)) {
+    common_group_names <- c("groups", "group", "condition", "treatment", "sample_type", "genotype", "timepoint")
+    available_groups <- intersect(common_group_names, colnames(meta_data))
+    
+    if (length(available_groups) > 0) {
+      group_by <- available_groups[1]
+      message("Auto-detected group_by: '", group_by, "'")
+    } else {
+      stop("Could not auto-detect grouping variable. Please specify 'group_by' parameter.\n",
+           "Available columns: ", paste(colnames(meta_data), collapse = ", "),
+           call. = FALSE)
+    }
+  }
+
+  # Validate group_by
   if (!group_by %in% colnames(meta_data)) {
     stop(paste0("Column '", group_by, "' not found in metadata.\n",
                 "Available columns: ", paste(colnames(meta_data), collapse = ", ")),
          call. = FALSE)
   }
 
+  # Auto-detect replicate_by if not specified
+  if (is.null(replicate_by)) {
+    common_replicate_names <- c("orig.ident", "sample", "sample_id", "replicate", "sample_name", "donor")
+    available_replicates <- intersect(common_replicate_names, colnames(meta_data))
+    
+    if (length(available_replicates) > 0) {
+      replicate_by <- available_replicates[1]
+      message("Auto-detected replicate_by: '", replicate_by, "'")
+    } else {
+      stop("Could not auto-detect replicate variable. Please specify 'replicate_by' parameter.\n",
+           "Available columns: ", paste(colnames(meta_data), collapse = ", "),
+           call. = FALSE)
+    }
+  }
+
+  # Validate replicate_by
   if (!replicate_by %in% colnames(meta_data)) {
     stop(paste0("Column '", replicate_by, "' not found in metadata.\n",
                 "Available columns: ", paste(colnames(meta_data), collapse = ", ")),
          call. = FALSE)
+  }
+
+  # Handle cell identity
+  identity_source <- cell_identity  # Store for determining facet label
+  
+  if (cell_identity == "auto" || cell_identity == "active.ident") {
+    # Use active.ident
+    if (!is.null(seurat_obj@active.ident)) {
+      meta_data$cell_identity <- as.character(seurat_obj@active.ident)
+      if (cell_identity == "auto") {
+        message("Using active cell identities (Idents)")
+      }
+      identity_source <- "active.ident"
+    } else {
+      stop("No active identities found. Please run clustering or specify a different cell_identity.",
+           call. = FALSE)
+    }
+  } else if (cell_identity == "seurat_clusters") {
+    # Use seurat_clusters
+    if ("seurat_clusters" %in% colnames(meta_data)) {
+      meta_data$cell_identity <- as.character(meta_data$seurat_clusters)
+      identity_source <- "seurat_clusters"
+    } else {
+      stop("Column 'seurat_clusters' not found in metadata.",
+           call. = FALSE)
+    }
+  } else {
+    # Use custom column
+    if (cell_identity %in% colnames(meta_data)) {
+      meta_data$cell_identity <- as.character(meta_data[[cell_identity]])
+      identity_source <- cell_identity
+      message("Using cell identity from column: '", cell_identity, "'")
+    } else {
+      stop(paste0("Column '", cell_identity, "' not found in metadata.\n",
+                  "Available columns: ", paste(colnames(meta_data), collapse = ", ")),
+           call. = FALSE)
+    }
+  }
+
+  # Filter by specified clusters/cell types
+  if (!is.null(clusters)) {
+    clusters <- as.character(clusters)
+    meta_data <- dplyr::filter(meta_data, cell_identity %in% clusters)
+    if (nrow(meta_data) == 0) {
+      stop("No data remaining after filtering. Please check the 'clusters' parameter.",
+           call. = FALSE)
+    }
   }
 
   # Set default threshold
@@ -125,30 +235,9 @@ plot_cluster_proportion <- function(seurat_obj,
                                 2)
   }
 
-  # Prepare data
-  if (!"seurat_clusters" %in% colnames(meta_data)) {
-    if (!is.null(seurat_obj@active.ident)) {
-      meta_data$cluster <- as.character(seurat_obj@active.ident)
-    } else {
-      stop("No cluster information found. Please ensure your Seurat object has cluster identities.",
-           call. = FALSE)
-    }
-  } else {
-    meta_data$cluster <- as.character(meta_data$seurat_clusters)
-  }
-
-  if (!is.null(clusters)) {
-    clusters <- as.character(clusters)
-    meta_data <- dplyr::filter(meta_data, cluster %in% clusters)
-    if (nrow(meta_data) == 0) {
-      stop("No data remaining after cluster filtering. Please check the 'clusters' parameter.",
-           call. = FALSE)
-    }
-  }
-
   # Calculate proportions
   prop_data <- meta_data %>%
-    dplyr::group_by(!!rlang::sym(group_by), !!rlang::sym(replicate_by), cluster) %>%
+    dplyr::group_by(!!rlang::sym(group_by), !!rlang::sym(replicate_by), cell_identity) %>%
     dplyr::summarise(count = dplyr::n(), .groups = "drop") %>%
     dplyr::group_by(!!rlang::sym(group_by), !!rlang::sym(replicate_by)) %>%
     dplyr::mutate(proportion = count / sum(count) * 100) %>%
@@ -156,7 +245,7 @@ plot_cluster_proportion <- function(seurat_obj,
 
   # Calculate statistics
   stat_data <- prop_data %>%
-    dplyr::group_by(!!rlang::sym(group_by), cluster) %>%
+    dplyr::group_by(!!rlang::sym(group_by), cell_identity) %>%
     dplyr::summarise(
       mean_prop = mean(proportion),
       sd_prop = stats::sd(proportion),
@@ -179,7 +268,7 @@ plot_cluster_proportion <- function(seurat_obj,
   outlier_samples <- NULL
   if (detect_outliers) {
     prop_data <- prop_data %>%
-      dplyr::left_join(stat_data, by = c(group_by, "cluster"))
+      dplyr::left_join(stat_data, by = c(group_by, "cell_identity"))
 
     if (outlier_method == "iqr") {
       prop_data <- prop_data %>%
@@ -215,7 +304,7 @@ plot_cluster_proportion <- function(seurat_obj,
     outlier_samples <- prop_data %>%
       dplyr::filter(is_outlier) %>%
       dplyr::arrange(desc(abs(deviation))) %>%
-      dplyr::select(!!rlang::sym(group_by), !!rlang::sym(replicate_by), cluster,
+      dplyr::select(!!rlang::sym(group_by), !!rlang::sym(replicate_by), cell_identity,
                     proportion, mean_prop, deviation, dplyr::everything())
 
     if (nrow(outlier_samples) > 0) {
@@ -226,7 +315,7 @@ plot_cluster_proportion <- function(seurat_obj,
       message("\nTop outliers (by deviation):")
       print(outlier_samples %>%
               dplyr::select(!!rlang::sym(replicate_by), !!rlang::sym(group_by),
-                            cluster, proportion, mean_prop, deviation) %>%
+                            cell_identity, proportion, mean_prop, deviation) %>%
               head(10))
     } else {
       message("\nNo outliers detected.")
@@ -254,6 +343,31 @@ plot_cluster_proportion <- function(seurat_obj,
     }
   }
 
+  # Determine facet label prefix
+  if (is.null(facet_label_prefix)) {
+    # Auto-determine based on identity source
+    if (identity_source %in% c("seurat_clusters", "clusters")) {
+      facet_label_prefix <- "Cluster"
+    } else if (identity_source == "active.ident") {
+      # Check if identities are numeric (clusters) or text (cell types)
+      sample_idents <- unique(meta_data$cell_identity)[1:min(5, length(unique(meta_data$cell_identity)))]
+      if (all(grepl("^[0-9]+$", sample_idents))) {
+        facet_label_prefix <- "Cluster"
+      } else {
+        facet_label_prefix <- ""  # No prefix for cell type names
+      }
+    } else {
+      facet_label_prefix <- ""  # No prefix for custom columns
+    }
+  }
+
+  # Create labeller function
+  if (facet_label_prefix == "") {
+    facet_labeller <- ggplot2::labeller(cell_identity = function(x) x)
+  } else {
+    facet_labeller <- ggplot2::labeller(cell_identity = function(x) paste(facet_label_prefix, x))
+  }
+
   # Create plot
   p <- ggplot2::ggplot(stat_data,
                        ggplot2::aes(x = !!rlang::sym(group_by),
@@ -261,8 +375,8 @@ plot_cluster_proportion <- function(seurat_obj,
                                     fill = !!rlang::sym(group_by))) +
     ggplot2::geom_bar(stat = "identity", width = bar_width, color = "black", size = 0.3) +
     ggplot2::scale_fill_manual(values = colors) +
-    ggplot2::facet_wrap(~ cluster, scales = "free_y", ncol = ncol,
-                        labeller = ggplot2::labeller(cluster = function(x) paste("Cluster", x))) +
+    ggplot2::facet_wrap(~ cell_identity, scales = "free_y", ncol = ncol,
+                        labeller = facet_labeller) +
     ggplot2::labs(
       x = group_by,
       y = "Proportion (%)",
@@ -372,10 +486,11 @@ plot_cluster_proportion <- function(seurat_obj,
 
   # Print summary
   message("\n========== Summary ==========")
+  message("Cell identity source: ", identity_source)
   message("Grouping variable (", group_by, "): ", n_groups, " groups")
   message("Sample variable (", replicate_by, "): ",
           length(unique(prop_data[[replicate_by]])), " samples")
-  message("Number of clusters: ", length(unique(stat_data$cluster)))
+  message("Number of cell identities: ", length(unique(stat_data$cell_identity)))
   if (detect_outliers) {
     message("Number of outlier observations: ", sum(prop_data$is_outlier))
   }
